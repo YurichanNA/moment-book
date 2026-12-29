@@ -10,12 +10,12 @@ const box = () => (((ctx().extensionSettings.dreamPhone ??= {}))[who()] ??= { dr
 const save = () => ctx().saveSettingsDebounced();
 
 const KINDS = { song: '🎵 เพลง', image: '🖼️ ภาพ', type: '💘 สเปก', fix: '✏️ อยากให้ปรับ', fav: '⭐ ฉากโปรด' };
-const HINT = {
-  song: 'ชื่อเพลง + อยากได้โมเม้นแบบไหน เช่น คิดถึงกันตอนฝนตก',
-  image: 'เล่าภาพ เช่น เขาซบไหล่เราบนรถไฟตอนเย็น',
-  type: 'ชอบคนแบบไหน เช่น ปากแข็งแต่ใส่ใจ',
-  fix: 'สิ่งที่อยากให้ปรับ เช่น เลิกถอนหายใจบ่อย ๆ',
-  fav: 'ฉากที่ชอบ',
+const HELP = {
+  song: ['เพลงที่ฟังแล้วนึกถึงเรื่องของเรา บอทจะสร้างโมเม้นตามอารมณ์เพลง (บอทไม่ได้ยินเพลง ต้องบอกอารมณ์ด้วย)', 'เช่น Die With A Smile อยากได้ฉากกอดกันแบบไม่อยากปล่อย'],
+  image: ['ภาพในหัวที่อยากให้เกิดขึ้นจริงในเรื่อง', 'เช่น เขาซบไหล่เราบนรถไฟตอนเย็น'],
+  type: ['นิสัยหรือการกระทำที่เราชอบ อยากเห็นจากเขา', 'เช่น ปากแข็งแต่แอบเป็นห่วง'],
+  fix: ['สิ่งที่บอททำแล้วเราไม่ชอบ ข้อนี้ส่งให้บอททุกรอบ', 'เช่น เลิกถอนหายใจบ่อย ๆ'],
+  fav: ['ฉากที่เคยเกิดแล้วชอบมาก อยากได้บรรยากาศแบบนั้นอีก', 'เช่น ตอนเขาเดินมาส่งกลางฝน'],
 };
 const QUICK = { 'หึง': 'มีเรื่องให้เขาหึง', 'อ้อน': 'มีจังหวะอ้อนกันใกล้ชิด', 'ดูแลตอนป่วย': 'เรามีอาการไม่สบาย เปิดโอกาสให้เขาดูแล', 'ง้อ': 'เขาหาทางง้อเรา' };
 const EVENTS = ['จู่ๆ ฝนก็ตกหนัก', 'ไฟดับกะทันหัน', 'มีคนรู้จักของเขาเข้ามาทัก', 'เจอลูกแมวหลงทาง', 'รถเที่ยวสุดท้ายหมดแล้ว'];
@@ -35,7 +35,7 @@ const APPS = {
 const TABS = { next: ['🤫', 'กระซิบ'], list: ['📝', 'ลิสต์'], rel: ['💞', 'เรา'], dream: ['🎴', 'การ์ด'], phone: ['📱', 'มือถือเขา'] };
 
 let busy = false, tab = 'next', view = null, picked = null, armed = '';
-let editing = null, deleting = null, draft = '', draftKind = 'song';
+let job = '', reveal = false, editing = null, deleting = null, draft = '', draftKind = 'song';
 
 /* ---------- ส่งข้อมูลให้บอท ---------- */
 const readable = () => state().items.filter((x) => x.read && (!x.who || x.who === who()));
@@ -82,10 +82,11 @@ function commit() {
 }
 
 /* ---------- บอทเขียนให้ ---------- */
-async function generate(quietPrompt, done, loose) {
+async function generate(quietPrompt, done, name) {
   if (busy) return;
   busy = true;
-  view = null;
+  job = name;
+  if (!APPS[name]) view = null;
   render();
   try {
     const out = (await ctx().generateQuietPrompt({ quietPrompt }))?.trim();
@@ -96,13 +97,14 @@ async function generate(quietPrompt, done, loose) {
     toastr.error('เปิดไม่สำเร็จ ลองอีกครั้งนะ');
   }
   busy = false;
+  job = '';
   save();
   render();
 }
 function peek() {
   const id = who(), l = format(readable());
   if (!l) return toastr.info('เปิดให้บอทอ่านอย่างน้อย 1 ข้อก่อนนะ');
-  generate(ctx().substituteParams(`[Pause the roleplay. {{char}} has secretly read this list of what {{user}} likes:\n${l}\nWrite only {{char}}'s honest private thoughts about it, first person, 3-5 sentences, in Thai, in character. {{char}} may be shy, jealous, amused or unsure.]`), (text) => { state().thoughts[id] = text; });
+  generate(ctx().substituteParams(`[Pause the roleplay. {{char}} has secretly read this list of what {{user}} likes:\n${l}\nWrite only {{char}}'s honest private thoughts about it, first person, 3-5 sentences, in Thai, in character. {{char}} may be shy, jealous, amused or unsure.]`), (text) => { state().thoughts[id] = text; }, 'peek');
 }
 function draw() {
   const id = who(), data = box();
@@ -111,8 +113,8 @@ function draw() {
   generate(ctx().substituteParams(`[Pause the roleplay. Write a collectible card: ${desc}. Base it on what really happened in the chat and match the current closeness, in character. In Thai: a short title on the first line, then 2-4 sentences. It does not change the story.]`), (text) => {
     const d = { title: `${rank} · ${text.split('\n')[0].replace(/[#*]/g, '').slice(0, 40)}`, text };
     data.dreams.unshift(d);
-    if (who() === id) view = d;
-  });
+    if (who() === id) { view = d; reveal = true; }
+  }, 'draw');
 }
 function analyze() {
   const data = box(), old = data.rel;
@@ -122,16 +124,18 @@ function analyze() {
     const many = (v) => (Array.isArray(v) ? v.map(String) : []);
     data.rel = { status: String(x.status || ''), view: String(x.view || ''), like: score(x.like), trust: score(x.trust), jealous: score(x.jealous), events: many(x.events), memories: many(x.memories) };
     data.before = old;
-  });
+  }, 'rel');
 }
 function app(k, fresh) {
+  if (busy && !box().phone[k]) return;
   const id = who(), data = box(), [icon, name, desc] = APPS[k];
   const show = () => { view = { title: `${icon} ${name}`, text: data.phone[k], app: k }; };
-  if (data.phone[k] && !fresh) { show(); return render(); }
-  generate(ctx().substituteParams(`[Pause the roleplay. Show what is on {{char}}'s phone, or its in-world equivalent: ${desc}. In Thai, short plain-text list, consistent with {{char}} and the story so far. No commentary.]`), (text) => {
+  show();
+  if (data.phone[k] && !fresh) return render();
+  generate(ctx().substituteParams(`[Pause the roleplay. Show what is on {{char}}'s phone, or its in-world equivalent: ${desc}. In Thai, short plain-text list, one item per line (for messages use "name: message"), consistent with {{char}} and the story so far. No commentary.]`), (text) => {
     data.phone[k] = text;
-    if (who() === id) show();
-  });
+    if (who() === id && view?.app === k) show();
+  }, k);
 }
 
 /* ---------- สำรอง / นำเข้า ---------- */
@@ -205,25 +209,26 @@ const PAGES = {
     }, 'mb-wide'));
     body.append(btn('🫣 แอบดูความคิดเขา', peek, 'mb-wide').prop('disabled', busy));
     const thought = state().thoughts[who()];
-    if (busy) loading(body, '…เขากำลังคิด');
+    if (job === 'peek') loading(body, '…เขากำลังคิด');
     else if (thought) el('div', 'mb-paper', thought).appendTo(body);
   },
 
   list(body) {
     const s = state();
-    const kind = el('select');
-    Object.entries(KINDS).forEach(([k, v]) => kind.append(el('option', '', v).val(k)));
-    const area = el('textarea').attr({ rows: 2, placeholder: HINT[draftKind] }).val(draft).on('input', function () { draft = this.value; });
-    kind.val(draftKind).on('change', function () { draftKind = this.value; area.attr('placeholder', HINT[draftKind]); });
-    el('div', 'mb-add').append(area, el('div', 'mb-row').append(kind, btn('เพิ่ม', () => {
+    el('p', 'mb-intro', 'จดสิ่งที่อยากเจอในโรล แล้วบอทจะค่อย ๆ หยิบไปใส่ในเรื่อง เลือกหมวดก่อนนะ').appendTo(body);
+    const kinds = el('div', 'mb-kinds').appendTo(body);
+    Object.entries(KINDS).forEach(([k, v]) => kinds.append(btn(v, () => { draftKind = k; render(); }).attr('aria-pressed', k === draftKind)));
+    const [what, example] = HELP[draftKind];
+    const area = el('textarea').attr({ rows: 3, placeholder: example }).val(draft).on('input', function () { draft = this.value; });
+    el('div', 'mb-add').append(el('div', 'mb-help', what), area, btn(`เพิ่มในหมวด ${KINDS[draftKind]}`, () => {
       if (!draft.trim()) return;
       state().items.push({ kind: draftKind, text: draft.trim(), read: true });
       draft = '';
       commit();
-    }, 'mb-main'))).appendTo(body);
+    }, 'mb-main mb-wide')).appendTo(body);
 
     const mine = s.items.filter((x) => !x.who || x.who === who());
-    if (!mine.length) el('p', 'mb-empty', 'ยังไม่มีรายการ ลองเพิ่มเพลงหรือฉากที่อยากได้ดูนะ').appendTo(body);
+    if (!mine.length) el('p', 'mb-empty', 'ยังไม่มีรายการ พิมพ์ข้อแรกในช่องด้านบนได้เลย').appendTo(body);
     mine.forEach((x) => {
       const card = el('div', `mb-item${x.read ? '' : ' mb-off'}`).appendTo(body);
       el('b', '', KINDS[x.kind]).appendTo(card);
@@ -277,7 +282,7 @@ const PAGES = {
   rel(body) {
     const data = box(), x = data.rel;
     body.append(btn(x ? 'อัปเดตความสัมพันธ์' : 'ดูความสัมพันธ์ของเรา', analyze, 'mb-main mb-wide').prop('disabled', busy));
-    if (busy) return loading(body, '…กำลังทบทวนเรื่องของเรา');
+    if (job === 'rel') return loading(body, '…กำลังทบทวนเรื่องของเรา');
     if (!x) return;
     const out = el('div', 'mb-paper').appendTo(body);
     el('b', '', x.status).appendTo(out);
@@ -297,23 +302,52 @@ const PAGES = {
 
   dream(body) {
     const data = box();
-    const row = el('div', 'mb-deck').appendTo(body);
-    [1, 2, 3].forEach(() => row.append(btn('✦\nเลือกใบนี้', draw).prop('disabled', busy)));
-    if (busy) return loading(body, '…กำลังเปิดการ์ด');
-    if (view) el('div', 'mb-paper', `${view.title}\n\n${view.text}`).appendTo(body);
+    if (job === 'draw') {
+      el('div', 'mb-stage').append(el('div', 'mb-card mb-spin', '✦'), el('div', 'mb-wait', 'กำลังเปิดการ์ด…')).appendTo(body);
+      return;
+    }
+    if (view) {
+      const [rank, ...name] = view.title.split(' · ');
+      const tier = rank.split(' ').pop().toLowerCase();
+      const card = el('div', `mb-card mb-face mb-${tier}${reveal ? ' mb-flip' : ''}`).append(el('b', '', rank), el('strong', '', name.join(' · ')), el('div', '', view.text.split('\n').slice(1).join('\n').trim() || view.text));
+      const stage = el('div', 'mb-stage').append(card).appendTo(body);
+      if (reveal) for (let i = 0; i < 14; i++) el('span', `mb-spark mb-${tier}`, '✦').css({ '--x': `${Math.cos(i / 14 * 6.283) * 140}px`, '--y': `${Math.sin(i / 14 * 6.283) * 170}px` }).appendTo(stage);
+      reveal = false;
+      body.append(btn('สุ่มใบใหม่', () => { view = null; render(); }, 'mb-main mb-wide'));
+    } else {
+      el('p', 'mb-intro', 'เลือกการ์ดหนึ่งใบ เพื่อเปิดดูเรื่องที่เขาเก็บไว้ในใจ').appendTo(body);
+      const deck = el('div', 'mb-deck').appendTo(body);
+      [1, 2, 3].forEach(() => deck.append(btn('✦', draw, 'mb-card').attr('aria-label', 'เปิดการ์ด').prop('disabled', busy)));
+    }
     if (data.dreams.length) {
       const old = el('details', 'mb-settings').append(el('summary', '', `การ์ดที่สะสม ${data.dreams.length} ใบ`)).appendTo(body);
-      data.dreams.forEach((d) => old.append(btn(d.title, () => { view = d; render(); }, 'mb-wide')));
+      data.dreams.forEach((d) => old.append(btn(d.title, () => { view = d; reveal = true; render(); }, 'mb-wide')));
     }
   },
 
   phone(body) {
-    const grid = el('div', 'mb-apps').appendTo(body);
-    Object.entries(APPS).forEach(([k, a]) => grid.append(btn(`${a[0]}\n${a[1]}`, () => app(k)).prop('disabled', busy)));
-    if (busy) return loading(body, '…กำลังเปิดดู');
-    if (!view) return;
-    el('div', 'mb-paper', `${view.title}\n\n${view.text}`).appendTo(body);
-    if (view.app) { const k = view.app; body.append(btn('อัปเดตหน้านี้', () => app(k, true), 'mb-wide')); }
+    const data = box(), k = view?.app;
+    const time = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+    const phone = el('div', 'mb-phone').appendTo(body);
+    el('div', 'mb-status').append(el('span', '', time), el('i'), el('span', '', '▂▄▆ 🔋')).appendTo(phone);
+    const screen = el('div', 'mb-screen').appendTo(phone);
+    const home = () => { view = null; render(); };
+    if (!k) {
+      el('div', 'mb-clock', time).appendTo(screen);
+      el('div', 'mb-owner', `มือถือของ ${ctx().characters[ctx().characterId].name || 'เขา'}`).appendTo(screen);
+      const grid = el('div', 'mb-apps').appendTo(screen);
+      Object.entries(APPS).forEach(([key, a]) => grid.append(btn('', () => app(key), `mb-app-${key}`).append(el('i', '', a[0]), el('span', '', a[1]))));
+    } else {
+      el('div', 'mb-appbar').append(btn('‹', home).attr('aria-label', 'กลับ'), el('b', '', APPS[k][1]), btn('↻', () => app(k, true)).attr('aria-label', 'อัปเดต').prop('disabled', busy)).appendTo(screen);
+      const list = el('div', `mb-feed mb-feed-${k}`).appendTo(screen);
+      if (job === k) el('div', 'mb-dots', '● ● ●').appendTo(list);
+      else String(data.phone[k] || '').split('\n').map((t) => t.replace(/\*\*|^#+\s*/g, '').trim()).filter(Boolean).forEach((t) => {
+        const m = k === 'msg' && t.match(/^(?:[-•\d.]+\s*)?([^:：]{1,30})[:：]\s*(.+)$/);
+        if (m) el('div', 'mb-chat').append(el('i', '', [...m[1].trim()][0]), el('div').append(el('b', '', m[1]), el('span', '', m[2]))).appendTo(list);
+        else el('div', 'mb-row-item', t).appendTo(list);
+      });
+    }
+    phone.append(btn('', home, 'mb-home').attr('aria-label', 'หน้าหลัก'));
   },
 };
 
@@ -343,54 +377,94 @@ function open() {
 
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Mali:wght@500;700&family=IBM+Plex+Sans+Thai+Looped:wght@400;600&display=swap');
-#mb{--ink:#33254a;--paper:#f8f5ff;--lilac:#e7ddfa;--rose:#c93d72;--blush:#ffe3ee;--mint:#dcf3e9;position:fixed;left:8px;right:8px;top:calc(48px + env(safe-area-inset-top,0px));height:min(640px,calc(100dvh - 130px));max-width:400px;margin:0 auto;z-index:31000;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;border-radius:28px;background:var(--paper);color:var(--ink);box-shadow:0 18px 50px rgba(34,18,60,.45);font:14px/1.6 'IBM Plex Sans Thai Looped',sans-serif;text-align:left;text-shadow:none}
+#mb{--text:#d6d1df;--bg:#1b1922;--card:#25222e;--line:#3a3546;--rose:#c58aa3;position:fixed;left:8px;right:8px;top:calc(48px + env(safe-area-inset-top,0px));height:min(680px,calc(100dvh - 120px));max-width:400px;margin:0 auto;z-index:31000;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;border-radius:28px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:14px/1.65 'IBM Plex Sans Thai Looped',sans-serif;text-align:left;text-shadow:none;color-scheme:dark}
 #mb *{box-sizing:border-box;text-shadow:none}
-#mb header{display:flex;justify-content:space-between;align-items:center;padding:12px 14px 12px 20px;background:var(--ink);color:#fff;font:700 19px 'Mali',cursive}
-#mb button,#mb select,#mb textarea{font:inherit;color:var(--ink);background:#fff;border:1px solid var(--lilac);border-radius:12px;margin:0;box-shadow:none}
+#mb header{display:flex;justify-content:space-between;align-items:center;padding:10px 12px 10px 20px;font:700 18px 'Mali',cursive;border-bottom:1px solid var(--line)}
+#mb button,#mb textarea,#mb select{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;margin:0;box-shadow:none}
 #mb button{padding:6px 12px;min-height:36px;cursor:pointer}
-#mb button:disabled{opacity:.5;cursor:default}
+#mb button:disabled{opacity:.45;cursor:default}
 #mb :focus-visible{outline:2px solid var(--rose);outline-offset:2px}
-#mb header button{background:transparent;color:#fff;border:0;font-size:18px}
+#mb header button{background:transparent;border:0;font-size:18px}
 #mb .mb-body{flex:1;min-height:0;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
 #mb .mb-body>*{flex:none;margin:0}
-#mb textarea{width:100%;padding:8px 10px;resize:vertical}
+#mb textarea{width:100%;padding:8px 10px;resize:vertical;background:var(--bg)}
 #mb select{padding:6px 10px;height:36px;width:auto}
-#mb .mb-main{background:var(--rose);border-color:var(--rose);color:#fff;font-weight:600}
+#mb .mb-main,#mb .mb-kinds button[aria-pressed=true]{background:#5a3a4b;border-color:var(--rose)}
 #mb .mb-wide{width:100%}
-#mb .mb-note{background:var(--blush);border-radius:22px 22px 22px 4px;padding:14px}
-#mb .mb-note b{display:block;font:700 17px 'Mali',cursive;margin-bottom:8px}
-#mb .mb-note small{display:block;margin-top:4px;opacity:.75}
-#mb .mb-chips{display:flex;flex-wrap:wrap;gap:6px}
-#mb .mb-chips button{border-radius:99px}
-#mb .mb-sent{display:flex;gap:8px;align-items:center;background:var(--mint);border-radius:18px 18px 4px 18px;padding:8px 8px 8px 14px}
+#mb .mb-note,#mb .mb-add,#mb .mb-item,#mb .mb-settings,#mb .mb-paper{background:var(--card);border-radius:18px;padding:12px}
+#mb .mb-note b,#mb .mb-paper b{display:block;font-family:'Mali',cursive;margin-bottom:6px}
+#mb small,#mb .mb-intro,#mb .mb-help{opacity:.75}
+#mb .mb-note small{display:block}
+#mb .mb-help{margin-bottom:8px}
+#mb .mb-add button{margin-top:8px}
+#mb .mb-chips,#mb .mb-kinds,#mb .mb-tools{display:flex;flex-wrap:wrap;gap:6px}
+#mb .mb-chips button,#mb .mb-kinds button{border-radius:99px}
+#mb .mb-tools button{font-size:12px}
+#mb .mb-sent{display:flex;gap:8px;align-items:center;background:#22322f;border-radius:18px 18px 4px 18px;padding:8px 8px 8px 14px}
 #mb .mb-sent span{flex:1;min-width:0;overflow-wrap:anywhere}
-#mb .mb-paper{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border-radius:16px;border-left:4px solid var(--rose);padding:12px 14px}
+#mb .mb-paper{white-space:pre-wrap;overflow-wrap:anywhere}
 #mb .mb-paper ul{margin:4px 0;padding-left:20px;white-space:normal}
-#mb .mb-paper b{display:block;margin-top:6px;font-family:'Mali',cursive}
-#mb .mb-wait{font-style:italic;opacity:.75}
-#mb .mb-add,#mb .mb-item,#mb .mb-settings{background:#fff;border-radius:18px;padding:10px}
-#mb .mb-add textarea,#mb .mb-item textarea{background:var(--paper)}
+#mb .mb-wait{font-style:italic;opacity:.7;text-align:center}
 #mb .mb-row{display:flex;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:6px 0 0}
 #mb .mb-text{overflow-wrap:anywhere;white-space:pre-wrap;margin:2px 0 8px}
-#mb .mb-off .mb-text,#mb .mb-off>b{opacity:.5}
-#mb .mb-tools{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
-#mb .mb-tools button{font-size:12px}
-#mb .mb-danger{background:#b3203f;border-color:#b3203f;color:#fff}
-#mb .mb-empty{text-align:center;padding:24px 10px;opacity:.75}
-#mb summary{cursor:pointer;font-weight:600;padding:4px}
+#mb .mb-off .mb-text,#mb .mb-off>b{opacity:.45}
+#mb .mb-danger{background:#6e2836;border-color:#b3606f}
+#mb .mb-empty{text-align:center;padding:16px;opacity:.7}
+#mb summary{cursor:pointer;font-weight:600}
 #mb .mb-settings .mb-wide{margin-top:6px}
 #mb .mb-check{display:flex;flex-direction:row;align-items:center;gap:8px;margin:10px 0}
 #mb .mb-check input{flex:none;margin:0;accent-color:var(--rose)}
-#mb .mb-deck{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-#mb .mb-deck button{white-space:pre-line;aspect-ratio:2/3;background:var(--ink);color:#fff;border:4px double #cbb6f5;border-radius:14px;font-family:'Mali',cursive}
-#mb .mb-apps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-#mb .mb-apps button{white-space:pre-line;min-height:76px;border-radius:20px;background:var(--lilac)}
 #mb .mb-score{margin-top:8px}
 #mb progress{width:100%;height:10px;accent-color:var(--rose)}
-#mb nav{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding:6px;background:#fff;border-top:1px solid var(--lilac)}
-#mb nav button{display:flex;flex-direction:column;align-items:center;padding:4px 0;border:0;font-size:11px;line-height:1.5}
-#mb nav i{font-style:normal;font-size:18px}
-#mb nav button[aria-current]{background:var(--lilac);font-weight:600}
+#mb nav{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding:6px;border-top:1px solid var(--line)}
+#mb nav button{display:flex;flex-direction:column;align-items:center;padding:4px 0;border:0;background:transparent;font-size:11px;line-height:1.5}
+#mb nav i,#mb .mb-apps i{font-style:normal;font-size:18px}
+#mb nav button[aria-current]{background:var(--line)}
+#mb .mb-deck{display:flex;justify-content:center;padding:36px 0}
+#mb .mb-card{display:flex;align-items:center;justify-content:center;width:110px;aspect-ratio:2/3;border:4px double #9c8ac0;border-radius:14px;background:repeating-linear-gradient(45deg,#2d2640 0 8px,#332b49 8px 16px);font-size:30px;color:#cbbce8}
+#mb .mb-deck button{width:31%;transition:transform .2s;animation:mb-float 3s ease-in-out infinite}
+#mb .mb-deck button:nth-child(1){transform:rotate(-7deg)}
+#mb .mb-deck button:nth-child(2){animation-delay:.4s}
+#mb .mb-deck button:nth-child(3){animation-delay:.8s}
+#mb .mb-deck button:hover,#mb .mb-deck button:active{translate:0 -12px}
+#mb .mb-stage{position:relative;display:flex;flex-direction:column;align-items:center;gap:14px;padding:16px 0;perspective:900px}
+#mb .mb-spin{animation:mb-spin 1.3s linear infinite}
+#mb .mb-face{--glow:#8d8996;flex-direction:column;justify-content:flex-start;gap:8px;width:230px;min-height:320px;aspect-ratio:auto;padding:18px 14px;font-size:14px;text-align:center;white-space:pre-wrap;color:var(--text);background:#2a2537;border-color:var(--glow);box-shadow:0 0 28px -6px var(--glow)}
+#mb .mb-face strong{font:700 17px 'Mali',cursive}
+#mb .mb-r{--glow:#6f9fd8}
+#mb .mb-sr{--glow:#ab7fd6}
+#mb .mb-ssr{--glow:#d9b25f}
+#mb .mb-flip{animation:mb-flip .9s cubic-bezier(.2,.8,.3,1.2)}
+#mb .mb-spark{position:absolute;top:45%;left:48%;color:var(--glow,#aaa);pointer-events:none;animation:mb-burst 1.1s .45s ease-out both}
+@keyframes mb-float{50%{margin-top:-10px}}
+@keyframes mb-spin{to{transform:rotateY(360deg)}}
+@keyframes mb-flip{from{transform:rotateY(180deg) scale(.6)}to{transform:none}}
+@keyframes mb-burst{0%{opacity:0;transform:none}20%{opacity:1}100%{opacity:0;transform:translate(var(--x),var(--y))}}
+#mb .mb-body>.mb-phone{flex:1;min-height:420px;display:flex;flex-direction:column;width:100%;max-width:300px;margin:0 auto;padding:8px;border:2px solid #55505f;border-radius:36px;background:#0e0d12}
+#mb .mb-status{display:flex;justify-content:space-between;align-items:center;padding:0 14px 6px;font-size:11px}
+#mb .mb-status i{width:70px;height:18px;border-radius:12px;background:#000;border:1px solid #222}
+#mb .mb-screen{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;border-radius:24px;padding:10px;background:linear-gradient(165deg,#2c2a45,#3d2c40 60%,#1f2933)}
+#mb .mb-clock{text-align:center;font-size:44px;font-weight:600;margin-top:14px;line-height:1.3}
+#mb .mb-owner{text-align:center;opacity:.75;margin-bottom:24px}
+#mb .mb-apps{display:grid;grid-template-columns:repeat(3,1fr);gap:14px 6px}
+#mb .mb-apps button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:0;border:0;background:transparent;font-size:11px}
+#mb .mb-apps i{display:flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:15px;font-size:26px;background:#4d6b58}
+#mb .mb-app-note i{background:#7a6a43}
+#mb .mb-app-wallet i{background:#594c78}
+#mb .mb-app-web i{background:#44607a}
+#mb .mb-app-map i{background:#7a4b52}
+#mb .mb-appbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+#mb .mb-appbar button{border:0;background:transparent;font-size:22px}
+#mb .mb-feed{display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
+#mb .mb-row-item,#mb .mb-chat{background:rgba(14,13,18,.55);border-radius:14px;padding:8px 10px}
+#mb .mb-feed-note .mb-row-item{border-left:3px solid #c2a85f}
+#mb .mb-chat{display:flex;gap:8px}
+#mb .mb-chat i{flex:none;display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:#594c78;font-style:normal}
+#mb .mb-chat b,#mb .mb-chat span{display:block}
+#mb .mb-dots{text-align:center;padding:30px;animation:mb-blink 1s infinite alternate}
+@keyframes mb-blink{to{opacity:.2}}
+#mb .mb-home{align-self:center;width:90px;height:5px;min-height:5px!important;padding:0!important;margin-top:8px!important;background:#77717f!important;border:0!important}
+@media (prefers-reduced-motion:reduce){#mb *{animation:none!important;transition:none!important}#mb .mb-spark{display:none}}
 `;
 
 jQuery(() => {
