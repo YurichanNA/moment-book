@@ -63,13 +63,18 @@ function open() {
   if ($('#mb').length) return;
   $(document.documentElement).append(`<div id="mb">
     <div class="mb-row"><b>📔 สมุดโมเม้น</b><button class="mb-x" aria-label="ปิด">✕</button></div>
+    <h4>📝 ลิสต์ที่เราชอบ (เก็บไว้ตลอด)</h4>
     <div class="mb-row"><select>${Object.entries(KINDS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><button class="mb-add">➕ เพิ่ม</button></div>
     <textarea rows="2" placeholder="${HINT.song}"></textarea>
     <div class="mb-list"></div>
-    <label><input type="checkbox" class="mb-own"> 🚫 ห้ามโรลแทนเรา + ไม่บรรยายซ้ำ</label><br>
-    <label><input type="checkbox" class="mb-inline"> 💭 ใส่ความคิดในใจรวมในบทบรรยาย</label>
+    <h4>⚙️ ตั้งค่า</h4>
+    <label class="mb-check"><input type="checkbox" class="mb-own"> 🚫 ห้ามโรลแทนเรา + ไม่บรรยายซ้ำ</label>
+    <label class="mb-check"><input type="checkbox" class="mb-inline"> 💭 ใส่ความคิดในใจรวมในบทบรรยาย</label>
+    <h4>🎬 กระซิบฉากต่อไป (ใช้รอบเดียว)</h4>
     <textarea class="mb-next" rows="2" placeholder="🎬 กระซิบ: ฉากต่อไปอยากให้เกิดอะไร"></textarea>
+    <button class="mb-clear">✖ ล้างคำกระซิบ</button>
     <div class="mb-quick">${Object.keys(QUICK).map((k) => `<button>${k}</button>`).join('')}<button>🎲 สุ่มเหตุการณ์</button></div>
+    <h4>✨ อื่น ๆ</h4>
     <button class="mb-star">⭐ เก็บคำตอบล่าสุดของบอท</button>
     <button class="mb-peek">🤫 แอบดูความคิดเขา</button>
     <div class="mb-thought"></div></div>`);
@@ -97,6 +102,7 @@ function open() {
     const k = $(this).text();
     g.find('.mb-next').val(QUICK[k] || EVENTS[Math.floor(Math.random() * EVENTS.length)]).trigger('input');
   });
+  g.find('.mb-clear').on('click', () => g.find('.mb-next').val('').trigger('input'));
   g.find('.mb-star').on('click', () => {
     const m = [...ctx().chat].reverse().find((x) => !x.is_user && !x.is_system);
     if (!m || !who()) return toastr.info('ยังไม่มีคำตอบของบอทให้เก็บ');
@@ -118,6 +124,9 @@ const CSS = `
 #mb .mb-peek{width:100%;margin-top:6px}
 .mb-quick{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
 #mb .mb-star{width:100%}
+#mb h4{margin:12px 0 6px;padding-top:8px;border-top:1px dashed var(--SmartThemeQuoteColor,#d9a0b5);font-size:14px}
+#mb .mb-check{display:flex;flex-direction:row;align-items:center;gap:8px;margin:6px 0;text-align:left}
+#mb .mb-check input{flex:none;margin:0}
 .mb-thought{white-space:pre-wrap;font-style:italic;margin-top:8px}
 `;
 jQuery(() => {
