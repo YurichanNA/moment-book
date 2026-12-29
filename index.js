@@ -1,7 +1,24 @@
 const ctx = () => SillyTavern.getContext();
 const who = () => ctx().characters[ctx().characterId]?.avatar;
-let busy = false;
-// ลูกเล่น: ความสัมพันธ์ + การ์ด + โทรศัพท์เขา (เก็บแยกตามบอท ไม่แทรกเข้าแชท)
+const state = () => {
+  const s = (ctx().extensionSettings.momentBook ??= {});
+  s.items ??= [];
+  s.thoughts ??= {};
+  return s;
+};
+const box = () => (((ctx().extensionSettings.dreamPhone ??= {}))[who()] ??= { dreams: [], phone: {} });
+const save = () => ctx().saveSettingsDebounced();
+
+const KINDS = { song: '🎵 เพลง', image: '🖼️ ภาพ', type: '💘 สเปก', fix: '✏️ อยากให้ปรับ', fav: '⭐ ฉากโปรด' };
+const HINT = {
+  song: 'ชื่อเพลง + อยากได้โมเม้นแบบไหน เช่น คิดถึงกันตอนฝนตก',
+  image: 'เล่าภาพ เช่น เขาซบไหล่เราบนรถไฟตอนเย็น',
+  type: 'ชอบคนแบบไหน เช่น ปากแข็งแต่ใส่ใจ',
+  fix: 'สิ่งที่อยากให้ปรับ เช่น เลิกถอนหายใจบ่อย ๆ',
+  fav: 'ฉากที่ชอบ',
+};
+const QUICK = { 'หึง': 'มีเรื่องให้เขาหึง', 'อ้อน': 'มีจังหวะอ้อนกันใกล้ชิด', 'ดูแลตอนป่วย': 'เรามีอาการไม่สบาย เปิดโอกาสให้เขาดูแล', 'ง้อ': 'เขาหาทางง้อเรา' };
+const EVENTS = ['จู่ๆ ฝนก็ตกหนัก', 'ไฟดับกะทันหัน', 'มีคนรู้จักของเขาเข้ามาทัก', 'เจอลูกแมวหลงทาง', 'รถเที่ยวสุดท้ายหมดแล้ว'];
 const CARDS = [
   ['⚪ N', 60, 'a small everyday thought {{char}} had about {{user}}'],
   ['🔵 R', 28, 'a moment with {{user}} that {{char}} secretly keeps replaying'],
@@ -15,31 +32,61 @@ const APPS = {
   web: ['🧭', 'ค้นหา', 'recent searches or things recently looked up'],
   map: ['📍', 'ที่ไปมา', 'places visited recently, with times'],
 };
-let tab = '', view = null;
-const box = () => (((ctx().extensionSettings.dreamPhone ??= {}))[who()] ??= { dreams: [], phone: {} });
-function renderFun() {
-  const el = $('#dp .mb-fun').empty();
-  if (!tab || !who()) return;
-  const btn = (label, fn) => $('<button>').text(label).prop('disabled', busy).on('click', fn);
-  const data = box();
-  if (tab === 'rel') return renderRel(el, data, btn);
-  const row = $('<div class="mb-grid">').appendTo(el);
-  if (tab === 'dream') [1, 2, 3].forEach(() => row.append(btn('🎴\nเลือกใบนี้', draw)));
-  else Object.entries(APPS).forEach(([k, a]) => row.append(btn(`${a[0]}\n${a[1]}`, () => app(k))));
-  if (busy) el.append($('<div class="mb-out">').text('…กำลังเปิดดู'));
-  else if (view) {
-    el.append($('<div class="mb-out">').text(`${view.title}\n\n${view.text}`));
-    if (view.app) el.append(btn('🔄 อัปเดต', () => app(view.app, true)));
+const TABS = { next: ['🤫', 'กระซิบ'], list: ['📝', 'ลิสต์'], rel: ['💞', 'เรา'], dream: ['🎴', 'การ์ด'], phone: ['📱', 'มือถือเขา'] };
+
+let busy = false, tab = 'next', view = null, picked = null, armed = '';
+let editing = null, deleting = null, draft = '', draftKind = 'song';
+
+/* ---------- ส่งข้อมูลให้บอท ---------- */
+const readable = () => state().items.filter((x) => x.read && (!x.who || x.who === who()));
+const format = (items) => items.map((x) => `- ${KINDS[x.kind]}: ${x.text}`).join('\n');
+
+// สุ่มหยิบใหม่ (ข้อ "อยากให้ปรับ" ส่งทุกรอบเสมอ)
+function reroll() {
+  const pool = readable().filter((x) => x.kind !== 'fix');
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
   }
-  if (tab === 'dream' && data.dreams.length) {
-    const old = $('<details><summary>การ์ดที่สะสม</summary></details>').appendTo(el);
-    data.dreams.forEach((d) => old.append(btn(d.title, () => { view = d; renderFun(); })));
-  }
+  picked = new Set(pool.slice(0, state().pick || pool.length));
 }
-async function generate(quietPrompt, done) {
+
+function inject() {
+  const s = state();
+  if (!picked) reroll();
+  const l = format(readable().filter((x) => x.kind === 'fix' || picked.has(x)));
+  const wish = s.next || s.sent;
+  let prompt = l ? `[Moments and traits {{user}} would enjoy. Actively create these moments: when the scene allows, move one of them forward and build on what already happened, staying in character. Items labelled อยากให้ปรับ are corrections to follow. Do not mention this list.\n${l}]` : '';
+  if (s.own !== false) prompt += `\n[Write only {{char}} and other non-player characters. Never write {{user}}'s words, actions, thoughts or feelings. Stop where {{user}} needs to respond.]\n[Avoid reusing sentence patterns, gestures and openings from your recent replies. Add something new to the scene each time.]`;
+  if (s.inline) prompt += `\n[In each reply, blend {{char}}'s private unspoken thoughts into the narration, written in *italics* starting with 💭, showing what {{char}} really feels about the moment${l ? ' and, when relevant, about the list above' : ''}. {{user}}'s character cannot hear these thoughts.]`;
+  prompt += `\n[{{char}} drives the story: in each reply take a concrete new action or bring a new development, instead of waiting for {{user}} or repeating earlier beats and phrasing. Build the relationship step by step from what already happened.]`;
+  prompt += `\n[Character fidelity comes first: {{char}}'s established personality, speech and boundaries override every wish or list item. Express a wanted moment the way {{char}} specifically would, or build up to it slowly; never make {{char}} act out of character. Saved favourite scenes show the mood {{user}} likes; do not copy them.]`;
+  if (wish) prompt += `\n[{{user}}'s private wish for the next scene: ${wish}. Make it happen through {{char}}'s own initiative and the surroundings, naturally, without mentioning this note.]`;
+  ctx().setExtensionPrompt('momentBook', ctx().substituteParams(prompt), 1, 1);
+}
+
+// ย้ายคำกระซิบจากช่องพิมพ์ไปเป็น "ส่งแล้ว" (ยังใช้ต่อตอนกดตอบใหม่ จนกว่าจะส่งข้อความถัดไป)
+function consume() {
+  const s = state();
+  s.sent = s.next || '';
+  if (s.sent) s.lastSent = s.sent;
+  s.next = '';
+  armed = '';
+}
+
+function commit() {
+  reroll();
+  save();
+  inject();
+  render();
+}
+
+/* ---------- บอทเขียนให้ ---------- */
+async function generate(quietPrompt, done, loose) {
+  if (busy) return;
   busy = true;
   view = null;
-  renderFun();
+  render();
   try {
     const out = (await ctx().generateQuietPrompt({ quietPrompt }))?.trim();
     if (out) done(out);
@@ -49,8 +96,13 @@ async function generate(quietPrompt, done) {
     toastr.error('เปิดไม่สำเร็จ ลองอีกครั้งนะ');
   }
   busy = false;
-  ctx().saveSettingsDebounced();
-  renderFun();
+  save();
+  render();
+}
+function peek() {
+  const id = who(), l = format(readable());
+  if (!l) return toastr.info('เปิดให้บอทอ่านอย่างน้อย 1 ข้อก่อนนะ');
+  generate(ctx().substituteParams(`[Pause the roleplay. {{char}} has secretly read this list of what {{user}} likes:\n${l}\nWrite only {{char}}'s honest private thoughts about it, first person, 3-5 sentences, in Thai, in character. {{char}} may be shy, jealous, amused or unsure.]`), (text) => { state().thoughts[id] = text; });
 }
 function draw() {
   const id = who(), data = box();
@@ -72,65 +124,297 @@ function analyze() {
     data.before = old;
   });
 }
-function renderRel(el, data, btn) {
-  const x = data.rel;
-  el.append(btn(x ? '🔄 อัปเดตความสัมพันธ์' : '💞 ดูความสัมพันธ์ของเรา', analyze));
-  if (busy) return el.append($('<div class="mb-out">').text('…กำลังทบทวนเรื่องของเรา'));
-  if (!x) return;
-  const out = $('<div class="mb-out">').appendTo(el);
-  const line = (text) => $('<div>').text(text).appendTo(out);
-  line(`สถานะ: ${x.status}`);
-  line(`💭 ${x.view}`);
-  [['like', '💗 ชอบ'], ['trust', '🤝 ไว้ใจ'], ['jealous', '🔥 หึง']].forEach(([k, label]) => {
-    const diff = data.before ? x[k] - data.before[k] : 0;
-    line(`${label} ${x[k]}/100${diff ? ` (${diff > 0 ? '+' : ''}${diff})` : ''}`);
-    $('<progress max="100">').val(x[k]).appendTo(out);
-  });
-  [['🕰️ เหตุการณ์สำคัญ', x.events], ['🧠 สิ่งที่เขาจำได้', x.memories]].forEach(([head, items]) => {
-    if (!items.length) return;
-    $('<b>').text(head).appendTo(out);
-    items.forEach((t) => line(`• ${t}`));
-  });
-}
 function app(k, fresh) {
   const id = who(), data = box(), [icon, name, desc] = APPS[k];
   const show = () => { view = { title: `${icon} ${name}`, text: data.phone[k], app: k }; };
-  if (data.phone[k] && !fresh) { show(); return renderFun(); }
+  if (data.phone[k] && !fresh) { show(); return render(); }
   generate(ctx().substituteParams(`[Pause the roleplay. Show what is on {{char}}'s phone, or its in-world equivalent: ${desc}. In Thai, short plain-text list, consistent with {{char}} and the story so far. No commentary.]`), (text) => {
     data.phone[k] = text;
     if (who() === id) show();
   });
 }
-function open() {
-  if ($('#dp').length) return;
-  if (!who()) return toastr.info('เปิดแชทกับบอทก่อนนะ');
-  $(document.documentElement).append(`<div id="dp">
-    <div class="mb-top"><b>💞 เรื่องของเรา</b><button class="mb-x" aria-label="ปิด">✕</button></div>
-    <div class="mb-tabs"><button data-tab="rel">💞 ความสัมพันธ์</button><button data-tab="dream">🎴 การ์ด</button><button data-tab="phone">📱 โทรศัพท์เขา</button></div>
-    <div class="mb-fun"></div></div>`);
-  $('#dp .mb-x').on('click', () => $('#dp').remove());
-  $('#dp .mb-tabs button').on('click', function () {
-    tab = this.dataset.tab;
-    view = null;
-    renderFun();
-  });
-  tab ||= 'rel';
-  renderFun();
+
+/* ---------- สำรอง / นำเข้า ---------- */
+function exportData() {
+  const { momentBook, dreamPhone } = ctx().extensionSettings;
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ momentBook, dreamPhone }, null, 2)], { type: 'application/json' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: 'moment-book-backup.json' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+async function importData(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (!Array.isArray(data.momentBook?.items)) throw new Error('bad file');
+    const s = state(), key = (x) => JSON.stringify([x.kind, x.text, x.who || '']);
+    const have = new Set(s.items.map(key));
+    let added = 0;
+    data.momentBook.items.forEach((x) => {
+      if (!KINDS[x?.kind] || typeof x.text !== 'string' || have.has(key(x))) return;
+      s.items.push({ kind: x.kind, text: x.text, read: !!x.read, who: typeof x.who === 'string' ? x.who : '' });
+      have.add(key(x));
+      added++;
+    });
+    // ความสัมพันธ์/การ์ด/มือถือ: เติมเฉพาะบอทที่ยังไม่มีข้อมูล ไม่ทับของเดิม
+    const dp = (ctx().extensionSettings.dreamPhone ??= {});
+    Object.entries(data.dreamPhone || {}).forEach(([id, v]) => {
+      const old = dp[id];
+      const empty = !old || (!old.rel && !old.dreams?.length && !Object.keys(old.phone || {}).length);
+      if (empty && Array.isArray(v?.dreams)) dp[id] = { ...v, phone: v.phone || {} };
+    });
+    commit();
+    toastr.success(`นำเข้าแล้ว เพิ่มในลิสต์ ${added} ข้อ`);
+  } catch (e) {
+    console.error(e);
+    toastr.error('ไฟล์นี้ไม่ใช่ไฟล์สำรองของสมุดโมเม้น');
+  }
+}
+
+/* ---------- หน้าจอ ---------- */
+const el = (tag, cls, text) => {
+  const $e = $(`<${tag}>`);
+  if (cls) $e.addClass(cls);
+  if (text !== undefined) $e.text(text);
+  return $e;
+};
+const btn = (label, fn, cls) => el('button', cls, label).attr('type', 'button').on('click', fn);
+const loading = (body, text) => el('div', 'mb-paper mb-wait', text).appendTo(body);
+
+const PAGES = {
+  next(body) {
+    const s = state();
+    const area = el('textarea', 'mb-next').attr({ rows: 3, placeholder: 'ฉากต่อไปอยากให้เกิดอะไร' }).val(s.next || '')
+      .on('input', function () { state().next = this.value.trim(); save(); inject(); });
+    const set = (v) => area.val(v).trigger('input');
+    el('div', 'mb-note').append(el('b', '', 'กระซิบฉากต่อไป'), area, el('small', '', 'ใช้รอบเดียว ส่งข้อความแล้วช่องนี้จะว่างเอง')).appendTo(body);
+    const chips = el('div', 'mb-chips').appendTo(body);
+    Object.entries(QUICK).forEach(([k, v]) => chips.append(btn(k, () => set(v))));
+    chips.append(btn('🎲 สุ่มเหตุการณ์', () => set(EVENTS[Math.floor(Math.random() * EVENTS.length)])));
+    chips.append(btn('✖ ล้าง', () => set('')));
+    if (s.lastSent) {
+      el('div', 'mb-sent').append(el('span', '', `ส่งแล้ว: ${s.lastSent}`), btn('ใช้อีกรอบ', () => { state().next = state().lastSent; save(); inject(); render(); })).appendTo(body);
+    }
+    body.append(btn('⭐ เก็บคำตอบล่าสุดของบอท', () => {
+      const m = [...ctx().chat].reverse().find((x) => !x.is_user && !x.is_system);
+      if (!m || !who()) return toastr.info('ยังไม่มีคำตอบของบอทให้เก็บ');
+      state().items.push({ kind: 'fav', text: m.mes.slice(0, 300), read: true, who: who() });
+      commit();
+      toastr.success('เก็บเป็นฉากโปรดแล้ว');
+    }, 'mb-wide'));
+    body.append(btn('🫣 แอบดูความคิดเขา', peek, 'mb-wide').prop('disabled', busy));
+    const thought = state().thoughts[who()];
+    if (busy) loading(body, '…เขากำลังคิด');
+    else if (thought) el('div', 'mb-paper', thought).appendTo(body);
+  },
+
+  list(body) {
+    const s = state();
+    const kind = el('select');
+    Object.entries(KINDS).forEach(([k, v]) => kind.append(el('option', '', v).val(k)));
+    const area = el('textarea').attr({ rows: 2, placeholder: HINT[draftKind] }).val(draft).on('input', function () { draft = this.value; });
+    kind.val(draftKind).on('change', function () { draftKind = this.value; area.attr('placeholder', HINT[draftKind]); });
+    el('div', 'mb-add').append(area, el('div', 'mb-row').append(kind, btn('เพิ่ม', () => {
+      if (!draft.trim()) return;
+      state().items.push({ kind: draftKind, text: draft.trim(), read: true });
+      draft = '';
+      commit();
+    }, 'mb-main'))).appendTo(body);
+
+    const mine = s.items.filter((x) => !x.who || x.who === who());
+    if (!mine.length) el('p', 'mb-empty', 'ยังไม่มีรายการ ลองเพิ่มเพลงหรือฉากที่อยากได้ดูนะ').appendTo(body);
+    mine.forEach((x) => {
+      const card = el('div', `mb-item${x.read ? '' : ' mb-off'}`).appendTo(body);
+      el('b', '', KINDS[x.kind]).appendTo(card);
+      const tools = el('div', 'mb-tools');
+      if (editing === x) {
+        const input = el('textarea').attr('rows', 3).val(x.text).appendTo(card);
+        tools.append(btn('บันทึก', () => {
+          const text = input.val().trim();
+          if (!text) return;
+          x.text = text;
+          editing = null;
+          commit();
+        }, 'mb-main'), btn('ยกเลิก', () => { editing = null; render(); }));
+      } else {
+        el('div', 'mb-text', x.text).appendTo(card);
+        tools.append(
+          btn(x.read ? '👀 บอทอ่านได้' : '🔒 ซ่อนอยู่', () => { x.read = !x.read; commit(); }),
+          btn(x.who ? '👤 บอทนี้' : '👥 ทุกบอท', () => {
+            if (!who()) return toastr.info('เปิดแชทกับบอทก่อนนะ');
+            x.who = x.who ? '' : who();
+            commit();
+          }),
+          btn('แก้ไข', () => { editing = x; deleting = null; render(); }),
+          btn(deleting === x ? 'ยืนยันลบ' : '🗑️', () => {
+            if (deleting !== x) { deleting = x; return render(); }
+            state().items.splice(state().items.indexOf(x), 1);
+            deleting = null;
+            commit();
+          }, deleting === x ? 'mb-danger' : '').attr('aria-label', 'ลบ'),
+        );
+        if (deleting === x) tools.append(btn('ไม่ลบ', () => { deleting = null; render(); }));
+      }
+      tools.appendTo(card);
+    });
+
+    const set = el('details', 'mb-settings').append(el('summary', '', 'ตั้งค่าและสำรองข้อมูล')).appendTo(body);
+    const pick = el('select');
+    [[0, 'ทุกข้อ'], [2, 'สุ่ม 2 ข้อ'], [3, 'สุ่ม 3 ข้อ']].forEach(([v, t]) => pick.append(el('option', '', t).val(v)));
+    pick.val(s.pick || 0).on('change', function () { state().pick = +this.value; commit(); });
+    el('label', 'mb-row').append(el('span', '', 'ส่งลิสต์ให้บอทรอบละ'), pick).appendTo(set);
+    const check = (label, on, change) => el('label', 'mb-check').append(
+      $('<input type="checkbox">').prop('checked', on).on('change', function () { change(this.checked); commit(); }),
+      el('span', '', label),
+    ).appendTo(set);
+    check('ห้ามโรลแทนเรา และไม่บรรยายซ้ำ', s.own !== false, (v) => { state().own = v; });
+    check('ใส่ความคิดในใจรวมในบทบรรยาย', !!s.inline, (v) => { state().inline = v; });
+    const file = $('<input type="file" accept=".json,application/json" hidden>').on('change', function () { if (this.files[0]) importData(this.files[0]); });
+    el('div', 'mb-row').append(btn('สำรองข้อมูล', exportData), btn('นำเข้าข้อมูล', () => file.trigger('click')), file).appendTo(set);
+  },
+
+  rel(body) {
+    const data = box(), x = data.rel;
+    body.append(btn(x ? 'อัปเดตความสัมพันธ์' : 'ดูความสัมพันธ์ของเรา', analyze, 'mb-main mb-wide').prop('disabled', busy));
+    if (busy) return loading(body, '…กำลังทบทวนเรื่องของเรา');
+    if (!x) return;
+    const out = el('div', 'mb-paper').appendTo(body);
+    el('b', '', x.status).appendTo(out);
+    el('div', '', x.view).appendTo(out);
+    [['like', '💗 ชอบ'], ['trust', '🤝 ไว้ใจ'], ['jealous', '🔥 หึง']].forEach(([k, label]) => {
+      const diff = data.before ? x[k] - data.before[k] : 0;
+      el('div', 'mb-score', `${label} ${x[k]}/100${diff ? ` (${diff > 0 ? '+' : ''}${diff})` : ''}`).appendTo(out);
+      $('<progress max="100">').val(x[k]).appendTo(out);
+    });
+    [['เหตุการณ์สำคัญ', x.events], ['สิ่งที่เขาจำได้', x.memories]].forEach(([head, items]) => {
+      if (!items.length) return;
+      el('b', '', head).appendTo(out);
+      const ul = el('ul').appendTo(out);
+      items.forEach((t) => el('li', '', t).appendTo(ul));
+    });
+  },
+
+  dream(body) {
+    const data = box();
+    const row = el('div', 'mb-deck').appendTo(body);
+    [1, 2, 3].forEach(() => row.append(btn('✦\nเลือกใบนี้', draw).prop('disabled', busy)));
+    if (busy) return loading(body, '…กำลังเปิดการ์ด');
+    if (view) el('div', 'mb-paper', `${view.title}\n\n${view.text}`).appendTo(body);
+    if (data.dreams.length) {
+      const old = el('details', 'mb-settings').append(el('summary', '', `การ์ดที่สะสม ${data.dreams.length} ใบ`)).appendTo(body);
+      data.dreams.forEach((d) => old.append(btn(d.title, () => { view = d; render(); }, 'mb-wide')));
+    }
+  },
+
+  phone(body) {
+    const grid = el('div', 'mb-apps').appendTo(body);
+    Object.entries(APPS).forEach(([k, a]) => grid.append(btn(`${a[0]}\n${a[1]}`, () => app(k)).prop('disabled', busy)));
+    if (busy) return loading(body, '…กำลังเปิดดู');
+    if (!view) return;
+    el('div', 'mb-paper', `${view.title}\n\n${view.text}`).appendTo(body);
+    if (view.app) { const k = view.app; body.append(btn('อัปเดตหน้านี้', () => app(k, true), 'mb-wide')); }
+  },
+};
+
+function render() {
+  const g = $('#mb');
+  if (!g.length) return;
+  g.find('nav button').each(function () { $(this).attr('aria-current', this.dataset.tab === tab ? 'page' : null); });
+  const body = g.find('.mb-body').empty();
+  if (!who() && ['rel', 'dream', 'phone'].includes(tab)) return el('p', 'mb-empty', 'เปิดแชทกับบอทหนึ่งตัวก่อนนะ').appendTo(body);
+  PAGES[tab](body);
+}
+
+function open() {
+  if ($('#mb').length) return;
+  const g = el('div').attr('id', 'mb');
+  g.append(el('header').append(el('span', '', 'สมุดโมเม้น'), btn('✕', () => g.remove()).attr('aria-label', 'ปิด')), el('div', 'mb-body'));
+  const nav = el('nav').appendTo(g);
+  Object.entries(TABS).forEach(([k, [icon, name]]) => nav.append(btn('', () => {
+    tab = k;
+    view = editing = deleting = null;
+    render();
+    $('#mb .mb-body').scrollTop(0);
+  }).attr('data-tab', k).append(el('i', '', icon), el('span', '', name))));
+  $(document.documentElement).append(g);
+  render();
+}
+
 const CSS = `
-#dp{position:fixed;left:8px;right:8px;top:calc(48px + env(safe-area-inset-top,0px));height:max-content;max-height:calc(100dvh - 130px);overflow-y:auto;max-width:400px;margin:auto;z-index:31000;box-sizing:border-box;padding:12px;border-radius:22px;background:var(--SmartThemeBlurTintColor,#2b2230);border:3px double var(--SmartThemeQuoteColor,#d9a0b5);color:var(--SmartThemeBodyColor,#eee)}
-#dp button{color:inherit;background:var(--SmartThemeBlurTintColor,#2b2230);border:1px solid var(--SmartThemeQuoteColor,#d9a0b5);border-radius:14px;padding:6px 10px;margin:0}
-#dp .mb-top{display:flex;justify-content:space-between;align-items:center}
-#dp .mb-out progress{width:100%;accent-color:var(--SmartThemeQuoteColor,#d9a0b5)}
-#dp .mb-out b{display:block;margin-top:8px}
-#dp .mb-tabs,#dp .mb-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0}
-#dp .mb-grid button{white-space:pre-line;min-height:64px}
-#dp .mb-out{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;padding:10px;border:1px solid var(--SmartThemeQuoteColor,#d9a0b5);border-radius:14px;font-size:14px}
-#dp details button{display:block;width:100%;margin-top:4px}
+@import url('https://fonts.googleapis.com/css2?family=Mali:wght@500;700&family=IBM+Plex+Sans+Thai+Looped:wght@400;600&display=swap');
+#mb{--ink:#33254a;--paper:#f8f5ff;--lilac:#e7ddfa;--rose:#c93d72;--blush:#ffe3ee;--mint:#dcf3e9;position:fixed;left:8px;right:8px;top:calc(48px + env(safe-area-inset-top,0px));height:min(640px,calc(100dvh - 130px));max-width:400px;margin:0 auto;z-index:31000;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;border-radius:28px;background:var(--paper);color:var(--ink);box-shadow:0 18px 50px rgba(34,18,60,.45);font:14px/1.6 'IBM Plex Sans Thai Looped',sans-serif;text-align:left;text-shadow:none}
+#mb *{box-sizing:border-box;text-shadow:none}
+#mb header{display:flex;justify-content:space-between;align-items:center;padding:12px 14px 12px 20px;background:var(--ink);color:#fff;font:700 19px 'Mali',cursive}
+#mb button,#mb select,#mb textarea{font:inherit;color:var(--ink);background:#fff;border:1px solid var(--lilac);border-radius:12px;margin:0;box-shadow:none}
+#mb button{padding:6px 12px;min-height:36px;cursor:pointer}
+#mb button:disabled{opacity:.5;cursor:default}
+#mb :focus-visible{outline:2px solid var(--rose);outline-offset:2px}
+#mb header button{background:transparent;color:#fff;border:0;font-size:18px}
+#mb .mb-body{flex:1;min-height:0;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+#mb .mb-body>*{flex:none;margin:0}
+#mb textarea{width:100%;padding:8px 10px;resize:vertical}
+#mb select{padding:6px 10px;height:36px;width:auto}
+#mb .mb-main{background:var(--rose);border-color:var(--rose);color:#fff;font-weight:600}
+#mb .mb-wide{width:100%}
+#mb .mb-note{background:var(--blush);border-radius:22px 22px 22px 4px;padding:14px}
+#mb .mb-note b{display:block;font:700 17px 'Mali',cursive;margin-bottom:8px}
+#mb .mb-note small{display:block;margin-top:4px;opacity:.75}
+#mb .mb-chips{display:flex;flex-wrap:wrap;gap:6px}
+#mb .mb-chips button{border-radius:99px}
+#mb .mb-sent{display:flex;gap:8px;align-items:center;background:var(--mint);border-radius:18px 18px 4px 18px;padding:8px 8px 8px 14px}
+#mb .mb-sent span{flex:1;min-width:0;overflow-wrap:anywhere}
+#mb .mb-paper{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border-radius:16px;border-left:4px solid var(--rose);padding:12px 14px}
+#mb .mb-paper ul{margin:4px 0;padding-left:20px;white-space:normal}
+#mb .mb-paper b{display:block;margin-top:6px;font-family:'Mali',cursive}
+#mb .mb-wait{font-style:italic;opacity:.75}
+#mb .mb-add,#mb .mb-item,#mb .mb-settings{background:#fff;border-radius:18px;padding:10px}
+#mb .mb-add textarea,#mb .mb-item textarea{background:var(--paper)}
+#mb .mb-row{display:flex;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:6px 0 0}
+#mb .mb-text{overflow-wrap:anywhere;white-space:pre-wrap;margin:2px 0 8px}
+#mb .mb-off .mb-text,#mb .mb-off>b{opacity:.5}
+#mb .mb-tools{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+#mb .mb-tools button{font-size:12px}
+#mb .mb-danger{background:#b3203f;border-color:#b3203f;color:#fff}
+#mb .mb-empty{text-align:center;padding:24px 10px;opacity:.75}
+#mb summary{cursor:pointer;font-weight:600;padding:4px}
+#mb .mb-settings .mb-wide{margin-top:6px}
+#mb .mb-check{display:flex;flex-direction:row;align-items:center;gap:8px;margin:10px 0}
+#mb .mb-check input{flex:none;margin:0;accent-color:var(--rose)}
+#mb .mb-deck{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#mb .mb-deck button{white-space:pre-line;aspect-ratio:2/3;background:var(--ink);color:#fff;border:4px double #cbb6f5;border-radius:14px;font-family:'Mali',cursive}
+#mb .mb-apps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#mb .mb-apps button{white-space:pre-line;min-height:76px;border-radius:20px;background:var(--lilac)}
+#mb .mb-score{margin-top:8px}
+#mb progress{width:100%;height:10px;accent-color:var(--rose)}
+#mb nav{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding:6px;background:#fff;border-top:1px solid var(--lilac)}
+#mb nav button{display:flex;flex-direction:column;align-items:center;padding:4px 0;border:0;font-size:11px;line-height:1.5}
+#mb nav i{font-style:normal;font-size:18px}
+#mb nav button[aria-current]{background:var(--lilac);font-weight:600}
 `;
+
 jQuery(() => {
   $('head').append(`<style>${CSS}</style>`);
-  $('#extensionsMenu').append('<div id="dp_open" class="list-group-item flex-container flexGap5 interactable" tabindex="0">💞 <span>เรื่องของเรา</span></div>');
-  $('#dp_open').on('click', () => setTimeout(open, 50));
-  ctx().eventSource.on(ctx().eventTypes.CHAT_CHANGED, () => { view = null; $('#dp').remove(); });
+  $('#extensionsMenu').append('<div id="mb_open" class="list-group-item flex-container flexGap5 interactable" tabindex="0">📔 <span>สมุดโมเม้น</span></div>');
+  $('#mb_open').on('click', () => setTimeout(open, 50));
+  const { eventSource: ev, eventTypes: T } = ctx();
+  const update = () => { save(); inject(); render(); };
+
+  ev.on(T.CHAT_CHANGED, () => {
+    Object.assign(state(), { next: '', sent: '', lastSent: '' });
+    armed = '';
+    view = editing = deleting = picked = null;
+    $('#mb').remove();
+    update();
+  });
+  ev.on(T.GENERATION_STARTED, (type, _opts, dryRun) => {
+    if (!dryRun && type !== 'quiet') armed = state().next || '';
+  });
+  // กดส่งข้อความ = กระซิบถูกใช้แล้ว และสุ่มลิสต์รอบใหม่
+  ev.on(T.MESSAGE_SENT, () => { consume(); reroll(); update(); });
+  // กรณีให้บอทตอบต่อโดยเราไม่ได้พิมพ์ข้อความ
+  ev.on(T.MESSAGE_RECEIVED, (_id, type) => {
+    if (type !== 'first_message' && armed && armed === state().next) { consume(); update(); }
+  });
+  inject();
 });
